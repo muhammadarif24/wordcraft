@@ -53,6 +53,115 @@ pub(super) fn page_content_key(page: &Page) -> u64 {
     h.finish()
 }
 
+/// One drawn item's fingerprint and the band of the page (points, top..bottom) it can paint into.
+/// `None` when the band isn't known (turned table-cell text): the page is then drawn whole.
+fn item_sig(it: &Placed) -> Option<(u64, f32, f32)> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Room for what paints past an item's box: italic and accent overhang, underlines,
+    // proofing squiggles, shape shadows and glows.
+    const PAD: f32 = 14.0;
+    let around = |r: &wordcraft_geom::Rect| {
+        // A turned object can reach as far as its diagonal from its centre.
+        let d = (r.w * r.w + r.h * r.h).sqrt() * 0.5;
+        let cy = r.y + r.h * 0.5;
+        (cy - d - PAD, cy + d + PAD)
+    };
+    let band = match it {
+        Placed::Lines { para, l0, l1, x, y, turn, .. } => {
+            (std::sync::Arc::as_ptr(para) as usize, l0, l1, x.to_bits(), y.to_bits(), turn).hash(&mut h);
+            if *turn != wordcraft_doc::props::TextDirection::Horizontal {
+                return None;
+            }
+            let lines = para.lines.get(*l0..*l1)?;
+            let (first, last) = (lines.first()?, lines.last()?);
+            let tall = (last.top + last.height - first.top).max(0.0);
+            (*y - PAD * 2.0, *y + tall + PAD * 2.0)
+        }
+        Placed::Fill { rect, color } => {
+            format!("{rect:?}{color:?}").hash(&mut h);
+            (rect.y - PAD, rect.y + rect.h + PAD)
+        }
+        Placed::Rule { x0, y0, x1, y1, border } => {
+            format!("{x0}{y0}{x1}{y1}{border:?}").hash(&mut h);
+            (y0.min(*y1) - PAD, y0.max(*y1) + PAD)
+        }
+        Placed::Image { rect, media, crop, spin, fx, .. } => {
+            format!("{rect:?}{media}{crop:?}{spin:?}{fx:?}").hash(&mut h);
+            around(rect)
+        }
+        Placed::Shape { rect, kind, fill, stroke, stroke_width, effects, freeform, spin, extra, .. } => {
+            format!("{rect:?}{kind:?}{fill:?}{stroke:?}{stroke_width}{effects:?}{spin:?}{extra:?}").hash(&mut h);
+            freeform.as_ref().map(|f| std::sync::Arc::as_ptr(f) as usize).hash(&mut h);
+            // Freeforms and connectors can draw outside their frame; effects can blur far.
+            let (a, b) = around(rect);
+            (a - rect.h - PAD * 4.0, b + rect.h + PAD * 4.0)
+        }
+        Placed::Graphic { rect, graphic, spin, .. } => {
+            (std::sync::Arc::as_ptr(graphic) as usize, rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits()).hash(&mut h);
+            format!("{spin:?}").hash(&mut h);
+            around(rect)
+        }
+        Placed::Clip { rect, spin, items } => {
+            format!("{rect:?}{spin:?}{items:?}").hash(&mut h);
+            around(rect)
+        }
+        Placed::Cell { .. } | Placed::Object { .. } => return Some((0, 0.0, 0.0)),
+    };
+    Some((h.finish(), band.0, band.1))
+}
+
+/// Every drawn item of a page with the band it paints into, or `None` if one's band isn't known.
+pub(super) fn page_sigs(page: &Page) -> Option<Vec<(u64, f32, f32)>> {
+    let mut out = Vec::with_capacity(page.items.len() + page.header.len() + page.footer.len());
+    for list in [&page.items, &page.header, &page.footer] {
+        for it in list.iter() {
+            let s = item_sig(it)?;
+            if s.0 != 0 {
+                out.push(s);
+            }
+        }
+    }
+    out.sort_unstable_by_key(|s| s.0);
+    Some(out)
+}
+
+/// The band of a page (points) that differs between two of its versions: the items only one of
+/// them has, old and new. `None` when nothing differs item for item (draw the page whole).
+pub(super) fn dirty_band(old: &[(u64, f32, f32)], new: &[(u64, f32, f32)]) -> Option<(f32, f32)> {
+    let (mut i, mut j) = (0, 0);
+    let (mut top, mut bot) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut take = |s: &(u64, f32, f32)| {
+        top = top.min(s.1);
+        bot = bot.max(s.2);
+    };
+    while i < old.len() || j < new.len() {
+        match (old.get(i), new.get(j)) {
+            (Some(a), Some(b)) if a.0 == b.0 => {
+                i += 1;
+                j += 1;
+            }
+            (Some(a), Some(b)) if a.0 < b.0 => {
+                take(a);
+                i += 1;
+            }
+            (Some(_), Some(b)) => {
+                take(b);
+                j += 1;
+            }
+            (Some(a), None) => {
+                take(a);
+                i += 1;
+            }
+            (None, Some(b)) => {
+                take(b);
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    (top.is_finite() && bot.is_finite() && bot > top).then_some((top, bot))
+}
+
 /// The content fingerprints of one layout's pages, taken when a page is first needed (#811).
 /// Hashing every item of every page each frame cost tens of milliseconds a frame in a long
 /// table (thousands of cell borders per page), idle or scrolling.

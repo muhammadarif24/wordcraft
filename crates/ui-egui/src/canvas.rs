@@ -115,6 +115,9 @@ pub struct CanvasState {
     /// raster scale; what the page showed ([`page_shows`]) doesn't, so a zoom can tell whether
     /// a raster may stand in for the page at another size.
     textures: HashMap<usize, (u64, u64, TextureHandle)>,
+    /// What each page raster was drawn from, item by item (view, raster scale, item bands), so an
+    /// edit redraws only the band of the page it changed rather than the whole page.
+    page_sigs: HashMap<usize, (u64, u32, Vec<(u64, f32, f32)>)>,
     /// Visible full-resolution tiles of pages too tall for one GPU texture.
     tiles: HashMap<(usize, usize), (u64, TextureHandle)>,
     /// Page content fingerprints of the current layout, for the texture cache (#811).
@@ -382,6 +385,7 @@ impl Default for CanvasState {
     fn default() -> Self {
         CanvasState {
             textures: HashMap::new(),
+            page_sigs: HashMap::new(),
             tiles: HashMap::new(),
             page_keys: PageKeys::default(),
             markup_facts: std::cell::Cell::new(None),
@@ -1072,17 +1076,65 @@ fn paint_pages(pass: PagePaint<'_>) -> PagePaintOutput {
             opts.hinting &= hinted;
             // Only on the page it is on: the `Pos` can't match an object of another page.
             opts.display.hide_object = hidden.as_ref().filter(|(page, _)| *page == i).map(|(_, p)| p.clone());
-            let img = wordcraft_render::render_page(page_doc(app), page, scale_px, &opts);
-            let ci = page_image(&img);
-            match app.canvas.textures.get_mut(&i) {
-                Some((k, showed, tex)) => {
-                    tex.set(ci, egui::TextureOptions::LINEAR);
-                    *k = key;
-                    *showed = shows;
+            let sigs = if forced { None } else { pages::page_sigs(page) };
+            // An edit changes a line or two: draw just that band of the page into the raster it
+            // already has (a whole A4 page at screen size is tens of milliseconds on one core).
+            let band = (|| {
+                let (old_view, old_scale, old) = app.canvas.page_sigs.get(&i)?;
+                let new = sigs.as_ref()?;
+                if *old_view != view || *old_scale != scale_px.to_bits() {
+                    return None;
                 }
-                None => {
-                    let tex = ui.ctx().load_texture(format!("page{i}"), ci, egui::TextureOptions::LINEAR);
-                    app.canvas.textures.insert(i, (key, shows, tex));
+                let (_, _, tex) = app.canvas.textures.get(&i)?;
+                let [tw, th] = tex.size();
+                let full_w = (page.w * scale_px).ceil() as usize;
+                let full_h = (page.h.clamp(1.0, 1e6) * scale_px).ceil() as usize;
+                if tw != full_w || th != full_h {
+                    return None;
+                }
+                let (top, bot) = pages::dirty_band(old, new)?;
+                if bot - top > page.h * 0.6 {
+                    return None;
+                }
+                let y0 = ((top.max(0.0) * scale_px).floor() as usize).min(th);
+                let y1 = ((bot * scale_px).ceil().max(0.0) as usize).min(th);
+                (y1 > y0).then_some((y0, y1, tw))
+            })();
+            let mut patched = false;
+            if let Some((y0, y1, tw)) = band {
+                let area = wordcraft_geom::Rect::new(0.0, y0 as f32 / scale_px, page.w, ((y1 - y0) as f32 - 0.01).max(0.01) / scale_px);
+                let img = wordcraft_render::render_area(page_doc(app), page, area, scale_px, &opts);
+                let rows = (img.height as usize).min(y1 - y0);
+                if img.width as usize == tw && rows > 0 {
+                    if let (Some(px), Some((k, showed, tex))) = (img.pixels.get(..tw * rows * 4), app.canvas.textures.get_mut(&i)) {
+                        tex.set_partial([0, y0], egui::ColorImage::from_rgba_premultiplied([tw, rows], px), egui::TextureOptions::LINEAR);
+                        *k = key;
+                        *showed = shows;
+                        patched = true;
+                    }
+                }
+            }
+            if !patched {
+                let img = wordcraft_render::render_page(page_doc(app), page, scale_px, &opts);
+                let ci = page_image(&img);
+                match app.canvas.textures.get_mut(&i) {
+                    Some((k, showed, tex)) => {
+                        tex.set(ci, egui::TextureOptions::LINEAR);
+                        *k = key;
+                        *showed = shows;
+                    }
+                    None => {
+                        let tex = ui.ctx().load_texture(format!("page{i}"), ci, egui::TextureOptions::LINEAR);
+                        app.canvas.textures.insert(i, (key, shows, tex));
+                    }
+                }
+            }
+            match sigs {
+                Some(v) if !forced => {
+                    app.canvas.page_sigs.insert(i, (view, scale_px.to_bits(), v));
+                }
+                _ => {
+                    app.canvas.page_sigs.remove(&i);
                 }
             }
             rendered += 1;
@@ -1111,6 +1163,7 @@ fn paint_pages(pass: PagePaint<'_>) -> PagePaintOutput {
             // Render before painting to keep the frame sharp immediately after an edit or
             // zoom. Tiles are fixed to raster-pixel boundaries, independent of scrolling.
             app.canvas.textures.remove(&i);
+            app.canvas.page_sigs.remove(&i);
             let total_px = (page.h.clamp(1.0, 1e6) * scale_px).ceil() as usize;
             let screen_per_raster_px = geo.scale / scale_px;
             let base = pos2((sr.min.x * ppp).round() / ppp, (sr.min.y * ppp).round() / ppp);
@@ -1602,6 +1655,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         let clip = ui.clip_rect();
         let near = clip.expand2(vec2(clip.width(), clip.height() * TEXTURE_KEEP_SCREENS));
         app.canvas.textures.retain(|k, _| *k < n && geo.rects.get(*k).is_some_and(|r| r.translate(content_origin.to_vec2()).intersects(near)));
+        let kept: HashSet<usize> = app.canvas.textures.keys().copied().collect();
+        app.canvas.page_sigs.retain(|k, _| kept.contains(k));
         app.canvas.tiles.retain(|id, _| visible_tile_keys.contains(id));
         app.canvas.page_rects = rects.clone();
         let view_rect = ui.clip_rect();
