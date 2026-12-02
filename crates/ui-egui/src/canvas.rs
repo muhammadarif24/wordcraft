@@ -1178,6 +1178,19 @@ fn paint_pages(pass: PagePaint<'_>) -> PagePaintOutput {
                 }
             }
         }
+        // Helply: text boundaries — a light dotted outline of the page's text area (inside the
+        // margins), always shown on printed-page views, like the word processors people know.
+        if !tiled && page.body.w > 1.0 && page.body.h > 1.0 {
+            let b = Rect::from_min_size(
+                pos2(visual_sr.min.x + page.body.x * page_scale, visual_sr.min.y + page.body.y * page_scale),
+                vec2(page.body.w * page_scale, page.body.h * page_scale),
+            );
+            let st = Stroke::new(1.0, Color32::from_gray(185));
+            dashed(&painter, b.left_top(), b.right_top(), st);
+            dashed(&painter, b.right_top(), b.right_bottom(), st);
+            dashed(&painter, b.right_bottom(), b.left_bottom(), st);
+            dashed(&painter, b.left_bottom(), b.left_top(), st);
+        }
         draw_page_gridlines(app, &painter, t, page, visual_sr, page_scale);
         // The current header/footer's cells have editing guides; explicit View Gridlines
         // still outlines every table. Neither kind of guide is part of the document.
