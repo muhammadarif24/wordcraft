@@ -57,7 +57,7 @@ fn craft_fonts(dir: &std::path::Path) -> Result<(String, Vec<String>), String> {
             return Err(format!("malformed manifest line: {line}"));
         };
         // Arabic interface faces are small, so the web build keeps them too.
-        let small_ui_face = scripts.split(',').any(|s| matches!(s.trim(), "Arab" | "Geor"));
+        let small_ui_face = scripts.split(',').any(|s| matches!(s.trim(), "Arab" | "Geor" | "Beng"));   // Helply: বাংলা ফন্টও ওয়েবে
         if wasm && !small_ui_face {
             continue;
         }

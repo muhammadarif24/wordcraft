@@ -1,0 +1,8 @@
+Baloo Da 2 | Regular | fonts/helply/baloo-da-2/baloo-da-2-bengali-wght-normal.ttf | Beng | OFL-1.1 | fonts/helply/baloo-da-2/OFL.txt
+Galada | Regular | fonts/helply/galada/galada-bengali-400-normal.ttf | Beng | OFL-1.1 | fonts/helply/galada/OFL.txt
+Hind Siliguri | Regular | fonts/helply/hind-siliguri/hind-siliguri-bengali-400-normal.ttf | Beng | OFL-1.1 | fonts/helply/hind-siliguri/OFL.txt
+Hind Siliguri | Bold | fonts/helply/hind-siliguri/hind-siliguri-bengali-700-normal.ttf | Beng | OFL-1.1 | fonts/helply/hind-siliguri/OFL.txt
+Noto Sans Bengali | Regular | fonts/helply/noto-sans-bengali/noto-sans-bengali-bengali-wght-normal.ttf | Beng | OFL-1.1 | fonts/helply/noto-sans-bengali/OFL.txt
+Noto Serif Bengali | Regular | fonts/helply/noto-serif-bengali/noto-serif-bengali-bengali-wght-normal.ttf | Beng | OFL-1.1 | fonts/helply/noto-serif-bengali/OFL.txt
+Tiro Bangla | Italic | fonts/helply/tiro-bangla/tiro-bangla-bengali-400-italic.ttf | Beng | OFL-1.1 | fonts/helply/tiro-bangla/OFL.txt
+Tiro Bangla | Regular | fonts/helply/tiro-bangla/tiro-bangla-bengali-400-normal.ttf | Beng | OFL-1.1 | fonts/helply/tiro-bangla/OFL.txt
